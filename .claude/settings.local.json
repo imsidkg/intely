@@ -11,7 +11,8 @@
       "Bash(curl -s -X POST http://localhost:8000/api/v2/agentic/create -H 'Content-Type: application/json' -d '{:*)",
       "Bash(pkill -f \"uvicorn src.intely_agent\")",
       "Bash(lsof -ti:8000)",
-      "Bash(xargs kill:*)"
+      "Bash(xargs kill:*)",
+      "Bash(PYTHONPATH=. nohup python -m uvicorn src.intely_agent.api.app:app --host 0.0.0.0 --port 8000)"
     ]
   }
 }

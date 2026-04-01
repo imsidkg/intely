@@ -92,24 +92,6 @@ def build_integration_graph(tenant_id: str) -> StateGraph:
             "completed_steps": state.get("completed_steps", []) + ["deployed"],
         }
 
-    async def handle_rejection(state: dict[str, Any]) -> dict[str, Any]:
-        """Process human feedback after rejection and prepare for retry."""
-        feedback = state.get("human_feedback", "")
-        logger.info("handling_rejection", feedback=feedback[:100])
-
-        return {
-            "completed_steps": state.get("completed_steps", []) + ["feedback_incorporated"],
-        }
-
-    # ── Routing ──────────────────────────────────────────────────────────
-
-    def route_after_approval(
-        state: dict[str, Any],
-    ) -> Literal["deploy", "handle_rejection"]:
-        if state.get("approval_status") == ApprovalStatus.APPROVED:
-            return "deploy"
-        return "handle_rejection"
-
     # ── Build Graph ──────────────────────────────────────────────────────
 
     graph = StateGraph(GraphState)
@@ -120,23 +102,17 @@ def build_integration_graph(tenant_id: str) -> StateGraph:
     graph.add_node("workflow", workflow_node)
     graph.add_node("approval_gate", approval_gate)
     graph.add_node("deploy", deploy_node)
-    graph.add_node("handle_rejection", handle_rejection)
-
-    # Add edges (linear flow with approval branch)
+    # Add edges (linear flow)
     graph.add_edge(START, "discovery")
     graph.add_edge("discovery", "mapping")
     graph.add_edge("mapping", "workflow")
     graph.add_edge("workflow", "approval_gate")
 
-    # Conditional: approved → deploy, rejected → feedback → re-map
-    graph.add_conditional_edges(
-        "approval_gate",
-        route_after_approval,
-        {"deploy": "deploy", "handle_rejection": "handle_rejection"},
-    )
-
+    # MVP: go straight to deploy after approval gate (no loop).
+    # Human-in-the-loop with reject → re-map loop will use LangGraph
+    # interrupt/resume in Phase 2.
+    graph.add_edge("approval_gate", "deploy")
     graph.add_edge("deploy", END)
-    graph.add_edge("handle_rejection", "mapping")  # retry after feedback
 
     return graph
 
