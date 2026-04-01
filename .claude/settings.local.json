@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git init:*)",
+      "Bash(pip install:*)",
+      "Bash(PYTHONPATH=. python:*)",
+      "Bash(PYTHONPATH=. uvicorn src.intely_agent.api.app:app --host 0.0.0.0 --port 8000)",
+      "Bash(curl -s http://localhost:8000/api/v2/agentic/health)",
+      "Bash(python3 -m json.tool)",
+      "Bash(curl -v http://localhost:8000/api/v2/agentic/health)",
+      "Bash(curl -s -X POST http://localhost:8000/api/v2/agentic/create -H 'Content-Type: application/json' -d '{:*)",
+      "Bash(pkill -f \"uvicorn src.intely_agent\")",
+      "Bash(lsof -ti:8000)",
+      "Bash(xargs kill:*)"
+    ]
+  }
+}

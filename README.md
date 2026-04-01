@@ -1,0 +1,384 @@
+# Intely Agent — Agentic AI Integration Co-Pilot
+
+A multi-agent LLM system that enables zero-touch or low-touch creation, mapping, and self-healing of healthcare integrations using natural language. Built on top of Intely's visual workflow builder, connectors, and AI data transformation layer.
+
+Reduces average new integration setup time by 70–85% (from ~4 weeks to 1–3 days).
+
+## Architecture
+
+```mermaid
+graph TB
+    subgraph "User Interface"
+        UI[Intely Visual Builder]
+        NL[Natural Language Input]
+        DASH[Monitoring Dashboard]
+    end
+
+    subgraph "API Layer"
+        GW[FastAPI Gateway<br/>/api/v2/agentic/*]
+        AUTH[Auth + Tenant Isolation]
+        AUDIT[Audit Logger]
+    end
+
+    subgraph "Orchestrator - LangGraph"
+        ORCH[Orchestrator Graph]
+        HITL[Human-in-the-Loop<br/>Approval Gates]
+        STATE[State Manager<br/>+ Checkpointing]
+    end
+
+    subgraph "Agents"
+        DA[Discovery Agent<br/>API/FHIR Introspection]
+        SMA[Semantic Mapping Agent<br/>Field Mapping + Transform]
+        WA[Workflow Agent<br/>JSON Builder + Code Gen]
+        GA[Guardian Agent<br/>Schema Drift + Self-Heal]
+    end
+
+    subgraph "Knowledge Layer"
+        RAG[RAG Pipeline]
+        VDB[(pgvector<br/>Vector Store)]
+        KB[Knowledge Base<br/>FHIR Specs, HL7, Templates]
+        EMB[Embedding Service]
+    end
+
+    subgraph "LLM Providers"
+        CLAUDE[Claude 3.5/4]
+        GPT[GPT-4o Fallback]
+    end
+
+    subgraph "Existing Intely Platform"
+        CONN[Connector Library]
+        BUILDER[Workflow Builder Engine]
+        EXEC[Execution Engine<br/>2B+ txn/month]
+        STORE[(Integration Store)]
+    end
+
+    subgraph "External Systems"
+        EHR[EHR Systems<br/>Epic, Cerner, etc.]
+        FHIR_SRV[FHIR Servers]
+        HL7[HL7 v2 Endpoints]
+    end
+
+    NL --> GW
+    UI --> GW
+    DASH --> GW
+    GW --> AUTH --> ORCH
+    GW --> AUDIT
+
+    ORCH --> DA
+    ORCH --> SMA
+    ORCH --> WA
+    ORCH --> GA
+    ORCH --> HITL
+    ORCH --> STATE
+
+    DA --> RAG
+    SMA --> RAG
+    WA --> RAG
+    GA --> RAG
+
+    RAG --> VDB
+    RAG --> KB
+    RAG --> EMB
+
+    DA --> CLAUDE
+    SMA --> CLAUDE
+    WA --> CLAUDE
+    GA --> CLAUDE
+    CLAUDE -.fallback.-> GPT
+
+    DA --> EHR
+    DA --> FHIR_SRV
+    DA --> HL7
+    GA --> FHIR_SRV
+
+    WA --> BUILDER
+    WA --> CONN
+    ORCH --> EXEC
+    ORCH --> STORE
+
+    GA --> EXEC
+```
+
+### Agent Flow
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant O as Orchestrator
+    participant D as Discovery Agent
+    participant S as Semantic Mapping Agent
+    participant W as Workflow Agent
+    participant G as Guardian Agent
+    participant H as Human Approval
+
+    U->>O: "Connect scheduling app to Epic<br/>for appointment sync"
+    O->>D: Discover endpoints & schemas
+    D->>D: Introspect FHIR metadata
+    D-->>O: Integration brief + confidence
+
+    O->>S: Map fields between systems
+    S->>S: RAG lookup + LLM mapping
+    S-->>O: Field mappings + transforms
+
+    O->>W: Generate workflow
+    W->>W: Build visual JSON + code
+    W-->>O: Complete workflow definition
+
+    O->>H: Request approval
+    H-->>O: Approved (with optional edits)
+
+    O->>O: Deploy workflow
+    O-->>U: Integration live!
+
+    loop Every polling interval
+        G->>G: Check for schema drift
+        G-->>O: Drift detected!
+        O->>S: Re-map affected fields
+        S-->>O: Updated mappings
+        O->>H: Approve auto-fix?
+        H-->>O: Approved
+        O-->>U: Self-healed notification
+    end
+```
+
+## Agents
+
+| Agent | Input | Output | Purpose |
+|-------|-------|--------|---------|
+| **Discovery** | Natural language request + credentials | Integration Brief with confidence score | Introspects APIs, discovers FHIR resources, identifies PHI fields |
+| **Semantic Mapping** | Integration Brief | Field mappings with transforms | RAG-augmented field mapping using FHIR/HL7 specs + existing templates |
+| **Workflow** | Brief + Mappings | Visual workflow JSON | Generates deployable workflow for Intely builder with error handling |
+| **Guardian** | Deployed workflow | Drift Report + proposed fixes | Monitors for schema drift, proposes self-healing remappings |
+
+## Tech Stack
+
+| Layer | Technology | Version |
+|-------|-----------|---------|
+| Agent Orchestration | LangGraph | 0.3.x |
+| LLM (Primary) | Claude Sonnet 4 | latest |
+| LLM (Fallback) | GPT-4o | latest |
+| Vector Store | pgvector on PostgreSQL | 0.3.x |
+| Embeddings | text-embedding-3-large | latest |
+| API Framework | FastAPI | 0.115.x |
+| Validation | Pydantic v2 | 2.7.x |
+| FHIR Parsing | fhir.resources | 7.x |
+| Schema Diffing | DeepDiff | 8.x |
+| Logging | structlog | 24.x |
+| Observability | OpenTelemetry | 1.28.x |
+
+## Project Structure
+
+```
+intely/
+├── config/
+│   └── settings.py              # Pydantic Settings (env-driven config)
+├── src/intely_agent/
+│   ├── agents/
+│   │   ├── base.py              # Base agent: LLM calling, retry, audit
+│   │   ├── discovery.py         # Discovery Agent
+│   │   ├── semantic_mapping.py  # Semantic Mapping Agent
+│   │   ├── workflow.py          # Workflow Agent
+│   │   └── guardian.py          # Guardian (Self-Healing) Agent
+│   ├── orchestrator/
+│   │   └── graph.py             # LangGraph state machines
+│   ├── prompts/
+│   │   ├── discovery.py         # Discovery prompts + few-shot examples
+│   │   ├── mapping.py           # Mapping prompts + few-shot examples
+│   │   ├── workflow.py          # Workflow generation prompts
+│   │   └── guardian.py          # Guardian analysis prompts
+│   ├── rag/
+│   │   └── pipeline.py          # RAG retriever (FHIR, HL7, templates)
+│   ├── models/
+│   │   └── schemas.py           # 15+ Pydantic v2 models
+│   ├── api/
+│   │   ├── app.py               # FastAPI application factory
+│   │   └── routes.py            # API endpoints
+│   ├── security/
+│   │   ├── audit.py             # Append-only audit logger
+│   │   └── tenant.py            # Tenant isolation (context vars)
+│   ├── monitoring/
+│   │   └── scheduler.py         # Guardian polling loop
+│   └── tests/
+│       ├── unit/
+│       │   ├── test_models.py
+│       │   ├── test_rag_pipeline.py
+│       │   ├── test_guardian_drift.py
+│       │   ├── test_audit.py
+│       │   └── test_tenant.py
+│       └── integration/
+│           └── test_api.py
+├── docs/
+│   └── architecture.md          # Detailed architecture with Mermaid diagrams
+├── pyproject.toml
+├── Dockerfile
+├── docker-compose.yml
+├── .env.example
+└── .gitignore
+```
+
+## Quick Start
+
+### Prerequisites
+
+- Python 3.10+
+- At least one LLM API key (Anthropic or OpenAI)
+- PostgreSQL with pgvector (optional, for production RAG — MVP uses in-memory)
+
+### 1. Install dependencies
+
+```bash
+git clone <repo-url> && cd intely
+cp .env.example .env
+pip install -e ".[dev]"
+```
+
+### 2. Configure API keys
+
+Edit `.env` and add at least one LLM key:
+
+```env
+INTELY_ANTHROPIC_API_KEY=sk-ant-your-key-here
+INTELY_OPENAI_API_KEY=sk-your-key-here
+```
+
+### 3. Run the API server
+
+```bash
+PYTHONPATH=. uvicorn src.intely_agent.api.app:app --reload
+```
+
+Server starts at http://localhost:8000. Swagger docs at http://localhost:8000/api/v2/agentic/docs.
+
+### 4. Run with Docker (includes PostgreSQL + pgvector)
+
+```bash
+docker compose up
+```
+
+Starts the app on `:8000` and PostgreSQL with pgvector on `:5432`.
+
+## API Endpoints
+
+### Health Check
+
+```bash
+curl http://localhost:8000/api/v2/agentic/health
+```
+
+### Create Integration (Natural Language)
+
+```bash
+curl -X POST http://localhost:8000/api/v2/agentic/create \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenant_id": "my-org",
+    "user_request": "Connect my scheduling app to Epic for real-time appointment sync, bidirectional, redact PHI"
+  }'
+```
+
+Runs the full pipeline: Discovery -> Mapping -> Workflow. Returns the proposed integration for human review.
+
+### Approve Integration
+
+```bash
+curl -X POST http://localhost:8000/api/v2/agentic/approve \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenant_id": "my-org",
+    "session_id": "<session_id from create response>",
+    "approved": true
+  }'
+```
+
+### Monitor for Schema Drift
+
+```bash
+curl -X POST http://localhost:8000/api/v2/agentic/monitor \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenant_id": "my-org",
+    "workflow_id": "<workflow_id>"
+  }'
+```
+
+## Running Tests
+
+```bash
+# All tests (35 total)
+PYTHONPATH=. pytest -v
+
+# Unit tests only
+PYTHONPATH=. pytest src/intely_agent/tests/unit -v
+
+# Integration tests only
+PYTHONPATH=. pytest src/intely_agent/tests/integration -v
+
+# Specific test suite
+PYTHONPATH=. pytest src/intely_agent/tests/unit/test_guardian_drift.py -v
+```
+
+### Test Coverage
+
+| Suite | Tests | Covers |
+|-------|-------|--------|
+| `test_models.py` | 7 | Pydantic schema validation, bounds checking |
+| `test_rag_pipeline.py` | 8 | RAG retrieval across FHIR, HL7, templates |
+| `test_guardian_drift.py` | 9 | Synthetic EHR drift scenarios (Epic status changes, field additions/removals, cardinality changes, nested extension changes) |
+| `test_audit.py` | 4 | Audit logging, PHI flags, LLM call tracking |
+| `test_tenant.py` | 4 | Tenant isolation enforcement |
+| `test_api.py` | 3 | HTTP contract validation, request shape checks |
+
+## Security & Compliance
+
+- **Tenant Isolation**: Every operation scoped to tenant via context variables. Cross-tenant access raises `PermissionError`.
+- **Audit Logging**: Every LLM call, PHI access, approval decision, and deployment is logged with structured JSON (structlog).
+- **PHI Tracking**: Semantic Mapping Agent explicitly flags PHI fields (`is_phi=True`) per HIPAA requirements.
+- **No Data Leakage**: Customer data never leaves tenant boundary. No data used for model training.
+- **Human-in-the-Loop**: Approval gates before any deployment. High/critical severity drift always requires human review.
+
+## Configuration
+
+All settings are environment-driven via `config/settings.py` (Pydantic Settings). Prefix all env vars with `INTELY_`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INTELY_ANTHROPIC_API_KEY` | - | Anthropic API key (primary LLM) |
+| `INTELY_OPENAI_API_KEY` | - | OpenAI API key (fallback LLM) |
+| `INTELY_LLM_PRIMARY_MODEL` | `claude-sonnet-4-20250514` | Primary LLM model |
+| `INTELY_LLM_FALLBACK_MODEL` | `gpt-4o` | Fallback LLM model |
+| `INTELY_DATABASE_URL` | `postgresql+asyncpg://...` | PostgreSQL connection string |
+| `INTELY_GUARDIAN_POLL_INTERVAL_SECONDS` | `3600` | Guardian check frequency (seconds) |
+| `INTELY_LOG_LEVEL` | `INFO` | Log level (DEBUG, INFO, WARNING, ERROR) |
+| `INTELY_API_PORT` | `8000` | API server port |
+
+See `.env.example` for the full list.
+
+## Roadmap
+
+### Phase 1 — MVP (Weeks 1–4)
+
+- [x] Discovery + Mapping + Workflow agents
+- [x] LangGraph orchestrator with approval gates
+- [x] RAG pipeline with FHIR/HL7 knowledge base
+- [x] Guardian agent with drift detection
+- [x] FastAPI endpoints
+- [x] Tenant isolation + audit logging
+- [ ] pgvector migration (in-memory -> PostgreSQL)
+- [ ] FHIR CapabilityStatement introspection
+- [ ] LangGraph checkpoint persistence
+- [ ] JWT authentication middleware
+
+### Phase 2 — Self-Healing + Builder Integration (Months 2–3)
+
+- [ ] Guardian auto-apply with rollback capability
+- [ ] Deep visual builder integration
+- [ ] Customer-specific RAG indexing
+- [ ] OpenAPI/Swagger spec parsing for Discovery Agent
+- [ ] Webhook-based drift detection
+
+### Phase 3 — Agent Marketplace (Months 4–6)
+
+- [ ] Agent marketplace foundation
+- [ ] Customer-trained agents
+- [ ] Multi-tenant RAG with fine-tuned embeddings
+- [ ] Advanced conflict resolution for bidirectional syncs
