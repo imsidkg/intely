@@ -4,6 +4,159 @@ A multi-agent LLM system that enables zero-touch or low-touch creation, mapping,
 
 Reduces average new integration setup time by 70–85% (from ~4 weeks to 1–3 days).
 
+---
+
+## What This Does
+
+### The Problem
+
+Healthcare integration is one of the most painful problems in health-tech. Every time a hospital, clinic, lab, or health app needs to exchange data with an EHR (Electronic Health Record) system like Epic, Cerner, or Allscripts, engineers face weeks of manual work:
+
+1. **Discovery** — Figure out what APIs the EHR exposes, what FHIR resources are available, what authentication is required, what data formats are used (FHIR R4, HL7 v2, CCD, custom JSON), and what fields exist in each schema.
+
+2. **Mapping** — Manually map hundreds of fields between the source and target systems. A patient's name in one system might be `patient.fullName` while in FHIR it's `Patient.name[0].family` + `Patient.name[0].given[0]`. Dates, codes, identifiers, and addresses all have different formats across systems. Every field that contains Protected Health Information (PHI) — names, dates of birth, SSNs, medical record numbers — must be identified and handled per HIPAA regulations.
+
+3. **Workflow Building** — Create the actual integration logic: triggers (webhook? scheduled poll?), data validation, transformation steps, error handling, retry logic, logging, and notifications. This typically involves clicking through a visual builder or writing code manually.
+
+4. **Ongoing Maintenance** — EHR vendors like Epic regularly change their schemas. A field gets renamed, a new required field appears, an enum gets new values, an extension URL changes. When this happens, integrations break silently. Engineers get paged, debug the issue, figure out what changed, update the mapping, test it, and redeploy. This can take hours to days per incident.
+
+**This is the status quo for every new partner, every new EHR connection, every schema update — repeated across thousands of healthcare organizations.**
+
+### The Solution
+
+Intely Agent replaces this entire manual process with a system of four AI agents that work together autonomously, coordinated by an orchestrator:
+
+#### Step 1: You Describe What You Want in Plain English
+
+Instead of spending days reading API docs and schema definitions, you simply type:
+
+> "Connect my scheduling app to Epic for real-time appointment sync, bidirectional, redact PHI"
+
+or
+
+> "Set up a lab results feed from our reference lab — they send HL7 v2 messages"
+
+or
+
+> "Create a reusable template for any lab results integration"
+
+That's the entire input. One sentence.
+
+#### Step 2: Discovery Agent Analyzes Your Request
+
+The Discovery Agent takes your natural language request and:
+
+- **Parses the intent**: Identifies the source system (your scheduling app), the target system (Epic), the direction (bidirectional), the data type (appointments), and special requirements (PHI redaction).
+- **Identifies data standards**: Determines that Epic uses FHIR R4 while your app uses custom JSON.
+- **Discovers endpoints**: If credentials are provided, it introspects the FHIR CapabilityStatement to discover exactly which resources and operations are available. Otherwise, it uses its built-in knowledge of common EHR APIs.
+- **Flags PHI fields**: Automatically identifies which fields in the integration contain Protected Health Information (patient names, MRNs, dates of birth, addresses, phone numbers, SSNs) — this is critical for HIPAA compliance.
+- **Assesses complexity**: Rates the integration as low/medium/high complexity with a confidence score (0.0–1.0).
+- **Produces an Integration Brief**: A structured document that serves as the blueprint for the next agent.
+
+**Output example**: "Bidirectional Appointment Sync: Scheduling App <-> Epic. FHIR R4 + custom JSON. PHI fields: participant.actor (Patient reference), reasonReference. Complexity: medium. Confidence: 0.85."
+
+#### Step 3: Semantic Mapping Agent Generates Field Mappings
+
+This is the core intelligence of the system. The Semantic Mapping Agent:
+
+- **Searches the knowledge base** using RAG (Retrieval-Augmented Generation) over:
+  - All FHIR R4 resource definitions (Patient, Appointment, Observation, etc.)
+  - HL7 v2 segment specifications (PID, OBX, MSH, etc.)
+  - Existing Intely mapping templates from previous integrations
+  - EHR-specific quirks (e.g., "Epic sometimes returns multiple MRNs — prefer type='EMRN'", "Epic uses custom extension URLs — map to US Core profiles")
+
+- **Generates precise field-level mappings** with:
+  - Source path (e.g., `appointmentId`, `PID-5[0].FamilyName`)
+  - Target path (e.g., `Appointment.id`, `Patient.name[0].family`)
+  - Transformation logic where needed (e.g., `date_format(source, '%Y%m%d', '%Y-%m-%d')`, `code_map(source, {'M': 'male', 'F': 'female'})`)
+  - Per-field confidence score
+  - PHI flag (`is_phi: true`) for every field containing protected information
+  - Required flag for fields that must be present
+
+- **Identifies gaps**: Lists unmapped fields on both sides and generates warnings (e.g., "Patient.telecom not mapped — PID-13/PID-14 not present in sample").
+
+**Output example**: 7 field mappings at 0.85 overall confidence, with `patientId` and `reason` flagged as PHI, status codes mapped from `scheduled/cancelled/completed` to FHIR's `booked/cancelled/fulfilled`.
+
+#### Step 4: Workflow Agent Builds the Complete Integration
+
+The Workflow Agent takes the Integration Brief and Field Mappings and produces a complete, deployable workflow:
+
+- **Trigger step**: Webhook listener, scheduled poll, or MLLP listener depending on the integration type.
+- **Validation step**: Checks that all required fields are present before processing.
+- **Transform step**: Applies every field mapping and transformation from the Semantic Mapping Agent.
+- **Connector step**: Calls the target system's API with the correct authentication (OAuth2, API key, etc.).
+- **Audit step**: Logs every PHI access for HIPAA compliance.
+- **Error handling**: Configures retry policies (exponential backoff), failure notifications, and dead-letter queues.
+
+The output is JSON that can be imported directly into Intely's visual workflow builder — you can see every step as a node on the canvas, inspect the configuration, and make manual adjustments if needed.
+
+**Output example**: A 5-step workflow with webhook trigger, data validation, field transformation (all 7 mappings), Epic FHIR API connector with OAuth2, and PHI audit logging. Retry policy: 3 retries with exponential backoff.
+
+#### Step 5: Human Reviews and Approves
+
+The system does not auto-deploy. It presents the complete proposed integration — the brief, all mappings, and the full workflow — for human review. You can:
+
+- **Approve**: Deploy the workflow to production.
+- **Reject with feedback**: Tell the system what to change (e.g., "also map the department field") and it re-runs the mapping and workflow steps with your feedback incorporated.
+
+#### Step 6: Guardian Agent Watches for Problems (Post-Deployment)
+
+Once an integration is live, the Guardian Agent runs on a schedule (default: every hour):
+
+- **Fetches the current schema** from the target endpoint (FHIR CapabilityStatement, OpenAPI spec, etc.).
+- **Compares against the baseline** using deep structural diffing (DeepDiff).
+- **Classifies each change by severity**:
+  - **LOW**: New optional field added, field description changed. Can be auto-applied.
+  - **MEDIUM**: Field type changed but coercible, optional field removed. Auto-applied if confidence > 0.95.
+  - **HIGH**: Required field removed, field renamed, cardinality changed. Requires human approval.
+  - **CRITICAL**: Breaking auth change, endpoint removed. Requires immediate human attention.
+- **Proposes fixes**: Generates updated field mappings for each drift, using the same Semantic Mapping Agent.
+- **Sends notification**: Shows the user a diff of what changed and the proposed fix, with one-click approval.
+
+**Real-world example**: Epic changes `Appointment.status` to include two new values (`checked-in`, `waitlist`). The Guardian detects this as a LOW severity change, updates the code mapping to include the new values, and either auto-applies or notifies the user for approval.
+
+### What This Means in Practice
+
+| Without Intely Agent | With Intely Agent |
+|---------------------|-------------------|
+| Engineer reads API docs for 2 days | User types one sentence |
+| Manually maps 50–200 fields over 1–2 weeks | AI generates mappings in ~10 seconds |
+| Builds workflow by clicking through builder for hours | Complete workflow generated in ~5 seconds |
+| Schema breaks at 2 AM, engineer gets paged | Guardian detects and proposes fix within 1 hour |
+| New partner onboarding: 4 weeks | New partner onboarding: 1–3 days |
+| Every integration is a bespoke project | Every integration learns from all previous ones (via RAG) |
+
+### Who This Is For
+
+| Persona | How They Use It |
+|---------|----------------|
+| **Health-Tech Engineer / CTO** | Onboards new EHR partners in days instead of weeks. Focuses engineering time on product features instead of integration plumbing. |
+| **Integration Analyst (No-Code User)** | Types natural language requests to create production integrations without writing code. Reviews and approves AI-generated workflows in the visual builder. |
+| **Solutions Architect (Enterprise)** | Gets self-healing integrations with full audit trails for compliance. Reduces support ticket volume from mapping breakages. |
+| **Founder / Product Manager** | Demos "magic button" integration creation to prospects. Differentiates the product as the first AI-native healthcare iPaaS. |
+
+### Example Requests the System Handles
+
+| Request | What Happens |
+|---------|-------------|
+| "Connect my scheduling app to Epic for real-time appointment sync, bidirectional, redact PHI" | Creates bidirectional FHIR Appointment sync with webhook triggers, status code mapping, PHI flagging, and audit logging |
+| "Set up lab results feed from our reference lab, they send HL7 v2 messages" | Creates HL7 v2 ORU^R01 listener, maps OBX segments to FHIR Observations, handles multiple results per message, maps LOINC codes |
+| "Create a reusable template for any lab results integration" | Generates a parameterized template with common lab result mappings that can be customized per partner |
+| "Sync patient demographics from Cerner to our internal FHIR store" | Maps Cerner's FHIR Patient resource to internal format, handles name/address/telecom/identifier mappings, flags all PHI |
+
+### How the Knowledge Base Works
+
+The system doesn't start from scratch for each integration. It has a built-in knowledge base (RAG — Retrieval-Augmented Generation) containing:
+
+- **FHIR R4 Resource Definitions**: Complete field-level specs for Patient, Appointment, Observation, and other common resources. Includes data types, cardinality, required fields, and PHI classifications.
+- **HL7 v2 Segment Specs**: Field-level definitions for PID (patient identification), OBX (observation/result), MSH (message header), and other segments. Includes standard mappings to FHIR equivalents.
+- **Existing Mapping Templates**: Pre-built mappings from real Intely integrations (e.g., "Epic FHIR R4 Patient Sync", "HL7 v2 Lab Results to FHIR Observation"). These capture institutional knowledge — including EHR-specific quirks like "Epic sometimes returns multiple MRNs; prefer type='EMRN'" or "Epic date format may include timezone; normalize to UTC".
+- **EHR-Specific Quirks**: Known non-standard behaviors for each EHR vendor, discovered through real integrations.
+
+Every time a new integration is created, the knowledge base can be updated with what was learned — making future integrations faster and more accurate. This is the flywheel: the more integrations the system creates, the better it gets.
+
+---
+
 ## Architecture
 
 ```mermaid
